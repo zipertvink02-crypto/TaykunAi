@@ -63,14 +63,15 @@ EOF
 cat > app/src/main/res/layout/activity_main.xml << 'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:orientation="vertical" android:padding="24dp" android:layout_width="match_parent" android:layout_height="match_parent">
-    <EditText android:id="@+id/etUrl" android:text="ws://192.168.1.100:8000/ws/client/phone-1" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+    <TextView android:text="Фото отправляются в Telegram" android:textSize="18sp" android:layout_marginBottom="24dp" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
     <Button android:id="@+id/btnStart" android:text="Включить камеру" android:layout_width="match_parent" android:layout_height="wrap_content"/>
-    <Button android:id="@+id/btnStop" android:text="Остановить" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+    <Button android:id="@+id/btnStop" android:text="Остановить" android:layout_marginTop="12dp" android:layout_width="match_parent" android:layout_height="wrap_content"/>
 </LinearLayout>
 EOF
 
 cat > app/src/main/java/com/example/remotecam/MainActivity.kt << 'EOF'
 package com.example.remotecam
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
@@ -78,7 +79,7 @@ import android.graphics.Rect
 import android.graphics.YuvImage
 import android.os.Bundle
 import android.widget.Button
-import android.widget.EditText
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -86,47 +87,74 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString.Companion.toByteString
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
-    private var ws: WebSocket? = null
+    private val TOKEN = "9251316153:AAEL15g8x0J3WdVEVDnQimX9A7vg9u2zy8U"
+    private val CHAT_ID = "810288253"
+
+    private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).build()
     private val executor = Executors.newSingleThreadExecutor()
+    private var lastSent = 0L
+    private var running = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        val etUrl = findViewById<EditText>(R.id.etUrl)
 
         findViewById<Button>(R.id.btnStart).setOnClickListener {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 100)
-            } else startCameraAndWs(etUrl.text.toString().trim())
+            } else startCamera()
         }
         findViewById<Button>(R.id.btnStop).setOnClickListener {
-            ws?.close(1000, "stop")
-            ws = null
+            running = false
+            Toast.makeText(this, "Остановлено", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun startCameraAndWs(url: String) {
-        ws = OkHttpClient().newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onOpen(w: WebSocket, r: okhttp3.Response) {
-                val future = ProcessCameraProvider.getInstance(this@MainActivity)
-                future.addListener({
-                    val provider = future.get()
-                    val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setTargetResolution(android.util.Size(640, 480)).build()
-                    analysis.setAnalyzer(executor) { img -> img.use { w.send(yuvToJpeg(it).toByteString()) } }
-                    provider.unbindAll()
-                    provider.bindToLifecycle(this@MainActivity, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
-                }, executor)
+    private fun startCamera() {
+        running = true
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            val provider = future.get()
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setTargetResolution(android.util.Size(640, 480))
+                .build()
+            analysis.setAnalyzer(executor) { img ->
+                img.use {
+                    if (running && System.currentTimeMillis() - lastSent > 2500) {
+                        lastSent = System.currentTimeMillis()
+                        sendToTelegram(yuvToJpeg(it))
+                    }
+                }
             }
-        })
+            provider.unbindAll()
+            provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+        }, executor)
+    }
+
+    private fun sendToTelegram(jpeg: ByteArray) {
+        try {
+            val reqBody = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("chat_id", CHAT_ID)
+                .addFormDataPart("photo", "photo.jpg", jpeg.toRequestBody("image/jpeg".toMediaType()))
+                .build()
+            val req = Request.Builder()
+                .url("https://api.telegram.org/bot$TOKEN/sendPhoto")
+                .post(reqBody)
+                .build()
+            client.newCall(req).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: java.io.IOException) {}
+                override fun onResponse(call: Call, response: Response) { response.close() }
+            })
+        } catch (_: Exception) {}
     }
 
     private fun yuvToJpeg(image: ImageProxy): ByteArray {
@@ -145,7 +173,7 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(rc: Int, p: Array<String>, g: IntArray) {
         super.onRequestPermissionsResult(rc, p, g)
         if (rc == 100 && g.isNotEmpty() && g[0] == PackageManager.PERMISSION_GRANTED) {
-            startCameraAndWs(findViewById<EditText>(R.id.etUrl).text.toString().trim())
+            startCamera()
         }
     }
 }
