@@ -63,7 +63,7 @@ EOF
 cat > app/src/main/res/layout/activity_main.xml << 'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:orientation="vertical" android:padding="24dp" android:layout_width="match_parent" android:layout_height="match_parent">
-    <TextView android:text="Фото отправляются в Telegram" android:textSize="18sp" android:layout_marginBottom="24dp" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+    <TextView android:text="Фото отправляются в ВК" android:textSize="18sp" android:layout_marginBottom="24dp" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
     <Button android:id="@+id/btnStart" android:text="Включить камеру" android:layout_width="match_parent" android:layout_height="wrap_content"/>
     <Button android:id="@+id/btnStop" android:text="Остановить" android:layout_marginTop="12dp" android:layout_width="match_parent" android:layout_height="wrap_content"/>
 </LinearLayout>
@@ -90,15 +90,17 @@ import androidx.core.content.ContextCompat
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
-    private val TOKEN = "9251316153:AAEL15g8x0J3WdVEVDnQimX9A7vg9u2zy8U"
-    private val CHAT_ID = "810288253"
+    private val TOKEN = "vk1.a.ekv40jvnjX3cPDQmtg1lYytMZ5kz-Ecp3GtCH-doGn2PoaFiFKXsOKE0joX_L_oAK2gaU8L2Ie26cnJpoxYTAD7YmtvRd-dULWcwMwFB0GxGyJN8rPTvEW1Q4f82_QUoigQgQGWcPiMlgpRxj8YV6xF8LmRCQZGFbwDmz3Rbca3dY2byC8y2RX5h5vghmG0jzcgLm0hRayVC1wifu2xbzg"
+    private val USER_ID = "826155803"
+    private val API_VERSION = "5.199"
 
-    private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private val executor = Executors.newSingleThreadExecutor()
     private var lastSent = 0L
     private var running = false
@@ -129,9 +131,9 @@ class MainActivity : AppCompatActivity() {
                 .build()
             analysis.setAnalyzer(executor) { img ->
                 img.use {
-                    if (running && System.currentTimeMillis() - lastSent > 2500) {
+                    if (running && System.currentTimeMillis() - lastSent > 3000) {
                         lastSent = System.currentTimeMillis()
-                        sendToTelegram(yuvToJpeg(it))
+                        sendPhotoToVk(yuvToJpeg(it))
                     }
                 }
             }
@@ -140,17 +142,86 @@ class MainActivity : AppCompatActivity() {
         }, executor)
     }
 
-    private fun sendToTelegram(jpeg: ByteArray) {
+    private fun sendPhotoToVk(jpeg: ByteArray) {
+        try {
+            // 1. Получаем сервер для загрузки фото в сообщения
+            val serverReq = Request.Builder()
+                .url("https://api.vk.com/method/photos.getMessagesUploadServer?access_token=$TOKEN&v=$API_VERSION")
+                .build()
+            client.newCall(serverReq).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: java.io.IOException) {}
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val body = response.body?.string() ?: return
+                        val uploadUrl = JSONObject(body).getJSONObject("response").getString("upload_url")
+                        uploadPhoto(uploadUrl, jpeg)
+                    } catch (_: Exception) {}
+                }
+            })
+        } catch (_: Exception) {}
+    }
+
+    private fun uploadPhoto(uploadUrl: String, jpeg: ByteArray) {
         try {
             val reqBody = MultipartBody.Builder().setType(MultipartBody.FORM)
-                .addFormDataPart("chat_id", CHAT_ID)
                 .addFormDataPart("photo", "photo.jpg", jpeg.toRequestBody("image/jpeg".toMediaType()))
                 .build()
-            val req = Request.Builder()
-                .url("https://api.telegram.org/bot$TOKEN/sendPhoto")
-                .post(reqBody)
-                .build()
+            val req = Request.Builder().url(uploadUrl).post(reqBody).build()
             client.newCall(req).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: java.io.IOException) {}
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val body = response.body?.string() ?: return
+                        val json = JSONObject(body)
+                        val photo = json.getString("photo")
+                        val server = json.getString("server")
+                        val hash = json.getString("hash")
+                        saveAndSend(photo, server, hash)
+                    } catch (_: Exception) {}
+                }
+            })
+        } catch (_: Exception) {}
+    }
+
+    private fun saveAndSend(photo: String, server: String, hash: String) {
+        try {
+            // 2. Сохраняем фото
+            val saveBody = FormBody.Builder()
+                .add("access_token", TOKEN)
+                .add("v", API_VERSION)
+                .add("photo", photo)
+                .add("server", server)
+                .add("hash", hash)
+                .build()
+            val saveReq = Request.Builder().url("https://api.vk.com/method/photos.saveMessagesPhoto").post(saveBody).build()
+            client.newCall(saveReq).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: java.io.IOException) {}
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val body = response.body?.string() ?: return
+                        val saved = JSONObject(body).getJSONArray("response").getJSONObject(0)
+                        val ownerId = saved.getString("owner_id")
+                        val mediaId = saved.getString("id")
+                        sendMessage("$ownerId", mediaId)
+                    } catch (_: Exception) {}
+                }
+            })
+        } catch (_: Exception) {}
+    }
+
+    private fun sendMessage(ownerId: String, mediaId: String) {
+        try {
+            // 3. Отправляем фото в личку
+            val attach = "photo${ownerId}_$mediaId"
+            val msgBody = FormBody.Builder()
+                .add("access_token", TOKEN)
+                .add("v", API_VERSION)
+                .add("user_id", USER_ID)
+                .add("attachment", attach)
+                .add("random_id", System.currentTimeMillis().toString())
+                .build()
+            val msgReq = Request.Builder().url("https://api.vk.com/method/messages.send").post(msgBody).build()
+            client.newCall(msgReq).enqueue(object : Callback {
                 override fun onFailure(call: Call, e: java.io.IOException) {}
                 override fun onResponse(call: Call, response: Response) { response.close() }
             })
