@@ -5,6 +5,8 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -17,19 +19,22 @@ jobs:
         run: |
           echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
           echo "/usr/local/lib/android/sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "/usr/local/lib/android/sdk/platform-tools" >> $GITHUB_PATH
 
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
 
-      - name: Generate project
-        run: bash .github/scripts/generate.sh
+      - run: bash .github/scripts/generate.sh
 
-      - name: Build APK
-        run: gradle assembleDebug --no-daemon
+      - run: gradle assembleDebug --no-daemon
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RemoteCam-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Save APK to repo
+        if: success()
+        run: |
+          mkdir -p apk
+          cp app/build/outputs/apk/debug/app-debug.apk apk/RemoteCam.apk
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add apk/RemoteCam.apk
+          git commit -m "Add APK" || true
+          git push
