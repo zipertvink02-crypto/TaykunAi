@@ -1,4 +1,5 @@
 #!/bin/bash
+# retry
 set -e
 
 mkdir -p app/src/main/java/com/example/remotecam
@@ -253,4 +254,4 @@ class CameraService : LifecycleService() {
 }
 EOF
 
-echo "Project generated successfully"        
+echo "Project generated successfully"
